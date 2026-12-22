@@ -9,25 +9,41 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 const scene = new THREE.Scene();
 // GLBはBlenderの視点を原点にして書き出してあるので、カメラは原点のまま
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
-// 縦画面の調整値
-const PORTRAIT_ZOOM = 0.42; // 小さいほど全体が大きく映る
-const PORTRAIT_SIZE = 1.3;  // 手裏剣だけの拡大率
+// スマホ(縦画面)の調整値
+const PORTRAIT_ZOOM = 0.42; // 画角(小さいほど全体が大きい)
+const MIN_SIZE = 0.45;      // 手裏剣の最小の大きさ(画面の横幅に対する割合)
+const MAX_SIZE = 0.8;       // 手裏剣の最大の大きさ
+const FOLLOW_X = 0.15;      // 左右の動きを残す割合(0で常に中央)
+const FOLLOW_Y = 0.4;       // 上下の動きを残す割合
 
-// 手裏剣を拡大し、左右の動きを画面内に収める(形はゆがめない)
+// 手裏剣の実際の形の中心を追いかけて、画面中央付近に映す
 const holder = new THREE.Group();
 scene.add(holder);
-const pos = new THREE.Vector3();
+const box = new THREE.Box3();
+const center = new THREE.Vector3();
+const size = new THREE.Vector3();
 let shuriken;
 function frameShuriken() {
   if (!shuriken) return;
-  const portrait = camera.aspect < 1;
-  const s = portrait ? PORTRAIT_SIZE : 1;
-  const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
-  const k = portrait ? Math.min(1, halfW * 0.7 / 0.48) : 1;
-  pos.copy(shuriken.position);
+  holder.scale.setScalar(1);
+  holder.position.set(0, 0, 0);
+  if (camera.aspect >= 1) return; // PCはそのまま
+  holder.updateMatrixWorld(true);
+  box.setFromObject(shuriken);
+  box.getCenter(center);
+  box.getSize(size);
+  const depth = -center.z;
+  if (depth <= 0.05) return;
+  const halfW = depth * PORTRAIT_ZOOM * camera.aspect;
+  const ratio = Math.max(size.x, size.y, size.z) / 2 / halfW;
+  if (!(ratio > 0)) return;
+  const s = THREE.MathUtils.clamp(ratio, MIN_SIZE, MAX_SIZE) / ratio;
   holder.scale.setScalar(s);
-  holder.position.copy(pos).multiplyScalar(1 - s);
-  holder.position.x += pos.x * (k - 1);
+  holder.position.set(
+    center.x * (FOLLOW_X * halfW / (depth * 0.5) - s),
+    center.y * (FOLLOW_Y - s),
+    center.z * (1 - s)
+  );
 }
 
 function resize() {
@@ -134,7 +150,7 @@ function play() {
   model.visible = true;
   action.paused = false;
   action.reset().play();
-  msg.textContent = '';
+  msg.textContent = 'ver.3';
   $('skip').hidden = true;
   $('pause').hidden = $('replay').hidden = false;
   $('pause').textContent = '一時停止';
