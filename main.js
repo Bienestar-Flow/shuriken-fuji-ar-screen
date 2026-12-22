@@ -9,41 +9,33 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 const scene = new THREE.Scene();
 // GLBはBlenderの視点を原点にして書き出してあるので、カメラは原点のまま
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
-// スマホ(縦画面)の調整値
-const PORTRAIT_ZOOM = 0.42; // 画角(小さいほど全体が大きい)
-const MIN_SIZE = 0.45;      // 手裏剣の最小の大きさ(画面の横幅に対する割合)
-const MAX_SIZE = 0.8;       // 手裏剣の最大の大きさ
-const FOLLOW_X = 0.15;      // 左右の動きを残す割合(0で常に中央)
-const FOLLOW_Y = 0.4;       // 上下の動きを残す割合
+// 飛行の調整値
+const LOOP = 10;    // 1回の飛行の秒数
+const FAR = 9.5;    // 出発点の奥行き(富士山の板は10)
+const NEAR = 1.2;   // 最も手前の奥行き
+const SWING_X = 0.75; // 左右に飛び回る幅(画面の半分に対する割合)
+const SWING_Y = 0.6;  // 上下に飛び回る幅
+const BIG = 1.3;    // 最も手前での大きさ(画面の横幅に対する割合)
 
-// 手裏剣の実際の形の中心を追いかけて、画面中央付近に映す
-const holder = new THREE.Group();
-scene.add(holder);
-const box = new THREE.Box3();
-const center = new THREE.Vector3();
-const size = new THREE.Vector3();
-let shuriken;
-function frameShuriken() {
-  if (!shuriken) return;
-  holder.scale.setScalar(1);
-  holder.position.set(0, 0, 0);
-  if (camera.aspect >= 1) return; // PCはそのまま
-  holder.updateMatrixWorld(true);
-  box.setFromObject(shuriken);
-  box.getCenter(center);
-  box.getSize(size);
-  const depth = -center.z;
-  if (depth <= 0.05) return;
-  const halfW = depth * PORTRAIT_ZOOM * camera.aspect;
-  const ratio = Math.max(size.x, size.y, size.z) / 2 / halfW;
-  if (!(ratio > 0)) return;
-  const s = THREE.MathUtils.clamp(ratio, MIN_SIZE, MAX_SIZE) / ratio;
-  holder.scale.setScalar(s);
-  holder.position.set(
-    center.x * (FOLLOW_X * halfW / (depth * 0.5) - s),
-    center.y * (FOLLOW_Y - s),
-    center.z * (1 - s)
+const flyer = new THREE.Group();
+flyer.visible = false;
+scene.add(flyer);
+
+function fly(t) {
+  const u = (t % LOOP) / LOOP;
+  const d = FAR * Math.pow(NEAR / FAR, u);
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const halfH = d * tanV, halfW = halfH * camera.aspect;
+  const calm = 1 - THREE.MathUtils.smoothstep(u, 0.8, 1); // 最後は正面から迫る
+  const a = u * Math.PI * 2;
+  flyer.position.set(
+    (Math.sin(a * 2.3) * 0.8 + Math.sin(a * 5) * 0.2) * SWING_X * halfW * calm,
+    (Math.sin(a * 1.6 + 1) * 0.75 + Math.sin(a * 4) * 0.25) * SWING_Y * halfH * calm,
+    -d
   );
+  flyer.rotation.set(Math.sin(t * 2.3) * 0.9, Math.sin(t * 1.7) * 0.9, t * 9);
+  // 画面の短い辺を基準にした実寸(遠近で自然に大きくなる)
+  flyer.scale.setScalar(BIG * 2 * NEAR * tanV * Math.min(camera.aspect, 1));
 }
 
 function resize() {
@@ -51,7 +43,7 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   // 縦長の画面でも左右が切れないように画角を調整(構図は変わらない)
-  const tanV = camera.aspect < 1 ? PORTRAIT_ZOOM : Math.max(0.36, 0.52 / camera.aspect);
+  const tanV = camera.aspect < 1 ? 0.5 : Math.max(0.36, 0.52 / camera.aspect);
   camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(tanV));
   camera.updateProjectionMatrix();
   placeFuji();
@@ -123,7 +115,7 @@ function updateEffects(dt) {
 }
 petals.visible = false;
 
-let mixer, action, model, playing = false;
+let model, ready = false, paused = false, playing = false;
 addEventListener('resize', resize);
 resize();
 new GLTFLoader().load('shuriken.glb', gltf => {
@@ -135,22 +127,30 @@ new GLTFLoader().load('shuriken.glb', gltf => {
     o.material = new THREE.MeshStandardMaterial({ color: red ? 0xc4161c : 0x151515, roughness: 0.85, side: THREE.DoubleSide });
     o.frustumCulled = false;
   });
-  model.visible = false;
-  holder.add(model);
-  shuriken = model.getObjectByName('Shuriken_AR') || model.children[0];
-  mixer = new THREE.AnimationMixer(model);
-  action = mixer.clipAction(gltf.animations[0]);
+  const node = model.getObjectByName('Shuriken_AR') || model.children[0];
+  node.position.set(0, 0, 0);
+  node.quaternion.identity();
+  node.scale.setScalar(1);
+  node.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(node);
+  const size = box.getSize(new THREE.Vector3());
+  node.position.copy(box.getCenter(new THREE.Vector3())).negate();
+  const face = new THREE.Group(); // 一番薄い軸をカメラに向ける
+  face.add(node);
+  if (size.y <= size.x && size.y <= size.z) face.rotation.x = Math.PI / 2;
+  else if (size.x <= size.z) face.rotation.y = Math.PI / 2;
+  face.scale.setScalar(1 / Math.max(size.x, size.y, size.z));
+  flyer.add(face);
+  ready = true;
 }, undefined, () => { msg.textContent = 'shuriken.glb を読み込めません'; });
 
 function play() {
-  if (!action) return;
+  if (!ready) return;
   playing = true;
+  paused = false;
   time = 0;
-  petals.visible = true;
-  model.visible = true;
-  action.paused = false;
-  action.reset().play();
-  msg.textContent = 'ver.3';
+  flyer.visible = petals.visible = true;
+  msg.textContent = 'ver.4';
   $('skip').hidden = true;
   $('pause').hidden = $('replay').hidden = false;
   $('pause').textContent = '一時停止';
@@ -163,7 +163,7 @@ const ctx = probe.getContext('2d', { willReadFrequently: true });
 let hits = 0;
 function detect() {
   if (playing) return;
-  if (video.videoWidth && action) {
+  if (video.videoWidth && ready) {
     const s = Math.min(video.videoWidth, video.videoHeight) * 0.5;
     ctx.drawImage(video, (video.videoWidth - s) / 2, (video.videoHeight - s) / 2, s, s, 0, 0, 64, 64);
     const d = ctx.getImageData(0, 0, 64, 64).data;
@@ -192,17 +192,16 @@ $('start').onclick = async () => {
 $('skip').onclick = play;
 $('replay').onclick = play;
 $('pause').onclick = () => {
-  action.paused = !action.paused;
-  $('pause').textContent = action.paused ? '再開' : '一時停止';
+  paused = !paused;
+  $('pause').textContent = paused ? '再開' : '一時停止';
 };
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
-  if (playing && !action.paused) {
-    mixer.update(dt);
-    frameShuriken();
+  if (playing && !paused) {
     updateEffects(Math.min(dt, 0.05));
+    fly(time);
   }
   renderer.render(scene, camera);
 });
