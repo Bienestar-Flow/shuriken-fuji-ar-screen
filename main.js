@@ -9,12 +9,34 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 const scene = new THREE.Scene();
 // GLBはBlenderの視点を原点にして書き出してあるので、カメラは原点のまま
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
+// 縦画面の調整値
+const PORTRAIT_ZOOM = 0.42; // 小さいほど全体が大きく映る
+const PORTRAIT_SIZE = 1.3;  // 手裏剣だけの拡大率
+
+// 手裏剣を拡大し、左右の動きを画面内に収める(形はゆがめない)
+const holder = new THREE.Group();
+scene.add(holder);
+const pos = new THREE.Vector3();
+let shuriken;
+function frameShuriken() {
+  if (!shuriken) return;
+  const portrait = camera.aspect < 1;
+  const s = portrait ? PORTRAIT_SIZE : 1;
+  const halfW = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
+  const k = portrait ? Math.min(1, halfW * 0.7 / 0.48) : 1;
+  pos.copy(shuriken.position);
+  holder.scale.setScalar(s);
+  holder.position.copy(pos).multiplyScalar(1 - s);
+  holder.position.x += pos.x * (k - 1);
+}
+
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   // 縦長の画面でも左右が切れないように画角を調整(構図は変わらない)
-  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.max(0.36, 0.52 / camera.aspect)));
+  const tanV = camera.aspect < 1 ? PORTRAIT_ZOOM : Math.max(0.36, 0.52 / camera.aspect);
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(tanV));
   camera.updateProjectionMatrix();
   placeFuji();
 }
@@ -98,7 +120,8 @@ new GLTFLoader().load('shuriken.glb', gltf => {
     o.frustumCulled = false;
   });
   model.visible = false;
-  scene.add(model);
+  holder.add(model);
+  shuriken = model.getObjectByName('Shuriken_AR') || model.children[0];
   mixer = new THREE.AnimationMixer(model);
   action = mixer.clipAction(gltf.animations[0]);
 }, undefined, () => { msg.textContent = 'shuriken.glb を読み込めません'; });
@@ -162,6 +185,7 @@ renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   if (playing && !action.paused) {
     mixer.update(dt);
+    frameShuriken();
     updateEffects(Math.min(dt, 0.05));
   }
   renderer.render(scene, camera);
