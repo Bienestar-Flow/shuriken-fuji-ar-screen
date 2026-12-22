@@ -1,0 +1,1 @@
+{"name":"shuriken-fuji-ar-screen","private":true,"type":"module","scripts":{"dev":"vite --host","build":"vite build"},"dependencies":{"three":"0.170.0"},"devDependencies":{"@vitejs/plugin-basic-ssl":"1.2.0","vite":"^6.4.6"}}

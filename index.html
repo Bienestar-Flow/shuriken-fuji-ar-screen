@@ -1,0 +1,15 @@
+<!doctype html><html lang="ja"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>手裏剣AR</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:sans-serif}
+video,canvas,#ui{position:fixed;left:0;right:0;bottom:calc(16px + env(safe-area-inset-bottom));text-align:center;color:#fff;text-shadow:0 0 4px #000}
+button{font-size:16px;padding:10px 16px;margin:4px;border:0;border-radius:8px}
+</style></head><body>
+<video id="video" playsinline muted autoplay></video>
+<canvas id="view"></canvas>
+<div id="ui"><p id="msg">「開始」を押してください</p>
+<button id="start">開始</button><button id="skip" hidden>認識せず再生</button>
+<button id="pause" hidden>一時停止</button><button id="replay" hidden>もう一度</button></div>
+<script type="module" src="./main.js"></script>
+</body></html>
