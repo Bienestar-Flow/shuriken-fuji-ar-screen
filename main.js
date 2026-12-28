@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import jsAruco from 'js-aruco2/src/aruco.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), msg = $('msg');
@@ -156,22 +157,77 @@ function play() {
   $('pause').textContent = '一時停止';
 }
 
-// 画面中央の赤い部分の割合で、赤い折り紙を判定する
+// 用紙のマーカーで円の位置を求め、円の中の赤い折り紙を判定する
+const detector = new jsAruco.AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12' });
 const probe = document.createElement('canvas');
-probe.width = probe.height = 64;
 const ctx = probe.getContext('2d', { willReadFrequently: true });
+
+// 用紙の寸法(mm)。左上が原点
+const MARKERS = [[10, 10], [227, 10], [227, 334], [10, 334]]; // ID 0〜3の左上
+const CIRCLE = { x: 182, y: 60, r: 40 }; // 円の中心(右から7.5cm)と判定する半径
+const RED_RATIO = 0.08; // 円のうち赤が占める割合のしきい値
+
+// 用紙の座標を画面の座標に変換する係数を、マーカーの角から計算する
+function solveHomography(pairs) {
+  const A = Array.from({ length: 8 }, () => new Array(9).fill(0));
+  for (const [x, y, u, v] of pairs)
+    for (const [row, t] of [[[x, y, 1, 0, 0, 0, -u * x, -u * y], u], [[0, 0, 0, x, y, 1, -v * x, -v * y], v]])
+      for (let i = 0; i < 8; i++) {
+        for (let j = 0; j < 8; j++) A[i][j] += row[i] * row[j];
+        A[i][8] += row[i] * t;
+      }
+  for (let c = 0; c < 8; c++) {
+    let p = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]];
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k < 9; k++) A[r][k] -= f * A[c][k];
+    }
+  }
+  return A.map((row, i) => row[8] / row[i]);
+}
+
+function redInCircle(markers, image) {
+  const pairs = [], found = new Set();
+  for (const m of markers) {
+    if (!MARKERS[m.id] || found.has(m.id)) continue;
+    found.add(m.id);
+    const [mx, my] = MARKERS[m.id];
+    [[0, 0], [20, 0], [20, 20], [0, 20]].forEach(([dx, dy], i) =>
+      pairs.push([(mx + dx) / 100, (my + dy) / 100, m.corners[i].x, m.corners[i].y]));
+  }
+  if (found.size < 3) return false;
+  const h = solveHomography(pairs);
+  const { data, width, height } = image;
+  let red = 0, total = 0;
+  for (let dy = -CIRCLE.r; dy <= CIRCLE.r; dy += 2)
+    for (let dx = -CIRCLE.r; dx <= CIRCLE.r; dx += 2) {
+      if (dx * dx + dy * dy > CIRCLE.r * CIRCLE.r) continue;
+      const x = (CIRCLE.x + dx) / 100, y = (CIRCLE.y + dy) / 100;
+      const w = h[6] * x + h[7] * y + 1;
+      const u = Math.round((h[0] * x + h[1] * y + h[2]) / w);
+      const v = Math.round((h[3] * x + h[4] * y + h[5]) / w);
+      if (u < 0 || v < 0 || u >= width || v >= height) continue;
+      const i = (v * width + u) * 4;
+      total++;
+      if (data[i] > 90 && data[i] > data[i + 1] * 1.8 && data[i] > data[i + 2] * 1.6) red++;
+    }
+  return total > 500 && red / total > RED_RATIO;
+}
+
 let hits = 0;
 function detect() {
   if (playing) return;
   if (video.videoWidth && ready) {
-    const s = Math.min(video.videoWidth, video.videoHeight) * 0.5;
-    ctx.drawImage(video, (video.videoWidth - s) / 2, (video.videoHeight - s) / 2, s, s, 0, 0, 64, 64);
-    const d = ctx.getImageData(0, 0, 64, 64).data;
-    let red = 0;
-    for (let i = 0; i < d.length; i += 4)
-      if (d[i] > 90 && d[i] > d[i + 1] * 1.8 && d[i] > d[i + 2] * 1.6) red++;
-    hits = red / 4096 > 0.12 ? hits + 1 : 0;
-    if (hits >= 5) return play();
+    const s = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
+    probe.width = Math.round(video.videoWidth * s);
+    probe.height = Math.round(video.videoHeight * s);
+    ctx.drawImage(video, 0, 0, probe.width, probe.height);
+    const image = ctx.getImageData(0, 0, probe.width, probe.height);
+    hits = redInCircle(detector.detect(image), image) ? hits + 1 : 0;
+    if (hits >= 3) return play();
   }
   setTimeout(detect, 150);
 }
@@ -186,7 +242,7 @@ $('start').onclick = async () => {
   }
   $('start').hidden = true;
   $('skip').hidden = false;
-  msg.textContent = '赤い折り紙を画面の中央に映してください';
+  msg.textContent = '赤い折り紙を円に置いて、用紙全体を映してください';
   detect();
 };
 $('skip').onclick = play;
