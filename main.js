@@ -11,49 +11,65 @@ const scene = new THREE.Scene();
 // GLBはBlenderの視点を原点にして書き出してあるので、カメラは原点のまま
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
 // 飛行の調整値
-const LOOP = 10;      // 1回の飛行の秒数
 const FAR = 9.5;      // 出発点の奥行き(富士山の板は10)
 const NEAR = 1.2;     // 最も手前の奥行き
 const SWING_X = 0.75; // 左右に飛び回る幅
 const SWING_Y = 0.6;  // 上下に飛び回る幅
 const BIG = 1.3;      // 最も手前での大きさ
 const TRAIL = 1.0;    // 軌道が残る秒数
+const APPEAR_AT = 4.5; // 手裏剣が現れる曲の位置(秒)
+const APPEAR = 0.8;    // 大きくなりながら現れる秒数
+const HOLD = 2.0;      // 円の上で回転してから飛び立つまでの秒数
+const EXIT = 1.2;      // 画面外へ飛び去る秒数
+const SPEED = 0.62;    // 飛び回る速さ
 
 // 出現する位置(画面中央が0,0、端が±1)。認識時に円の位置へ更新する
 const origin = { x: 0.4, y: 0.4 };
 
-const flyer = new THREE.Group();
+const flyer = new THREE.Group(); // 本体
 flyer.visible = false;
 scene.add(flyer);
 
-// ピンクと水色の軌道(帯)
-const POINTS = 150;
-const trail = []; // { t, x, y, z, r }
-const ribbons = ['#ff5fb0', '#4fd2ff'].map((hex, k) => {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(POINTS * 9), 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(POINTS * 12), 4));
-  const index = [];
-  for (let i = 0; i < POINTS - 1; i++)
-    for (let e = 0; e < 2; e++) {
-      const a = i * 3 + e, b = a + 3;
-      index.push(a, b, a + 1, a + 1, b, b + 1);
-    }
-  geo.setIndex(index);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-    vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide
-  }));
-  mesh.frustumCulled = false;
-  mesh.visible = false;
-  scene.add(mesh);
-  return { mesh, color: new THREE.Color(hex), phase: k * Math.PI };
-});
+// 分身の位置(本体からのずれ)と、現れる時点(飛行全体を0〜1とする)
+const CLONES = [
+  { x: -0.6, y: 0.35, at: 0.4 },
+  { x: 0.6, y: -0.3, at: 0.5 },
+  { x: -0.45, y: -0.5, at: 0.6 },
+  { x: 0.45, y: 0.5, at: 0.7 }
+];
 
-function drawTrail(t) {
+// ピンクと水色の軌道(帯)。手裏剣1個につき1組作る
+const POINTS = 150;
+function makeTrail() {
+  const ribbons = ['#ff5fb0', '#4fd2ff'].map((hex, k) => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(POINTS * 9), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(POINTS * 12), 4));
+    const index = [];
+    for (let i = 0; i < POINTS - 1; i++)
+      for (let e = 0; e < 2; e++) {
+        const a = i * 3 + e, b = a + 3;
+        index.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    geo.setIndex(index);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide
+    }));
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    scene.add(mesh);
+    return { mesh, color: new THREE.Color(hex), phase: k * Math.PI };
+  });
+  return { points: [], ribbons };
+}
+const trails = [makeTrail(), ...CLONES.map(makeTrail)];
+const clones = [];
+
+function drawTrail({ points, ribbons }, t) {
+  while (points.length > POINTS || (points.length && t - points[0].t > TRAIL)) points.shift();
   for (const { mesh, color, phase } of ribbons) {
     const pos = mesh.geometry.attributes.position, col = mesh.geometry.attributes.color;
-    // 手裏剣の周りを回りながら尾を引く点
-    const pts = trail.map(p => ({
+    const pts = points.map(p => ({
       x: p.x + Math.cos(p.t * 7 + phase) * p.r,
       y: p.y + Math.sin(p.t * 7 + phase) * p.r,
       z: p.z, r: p.r, life: Math.max(0, 1 - (t - p.t) / TRAIL)
@@ -65,7 +81,7 @@ function drawTrail(t) {
       const nx = -(b.y - a.y) / len * w, ny = (b.x - a.x) / len * w;
       [-1, 0, 1].forEach((side, e) => {
         pos.setXYZ(i * 3 + e, p.x + nx * side, p.y + ny * side, p.z);
-        const white = side === 0 ? 0.25 : 0; // 中心を明るく
+        const white = side === 0 ? 0.25 : 0;
         col.setXYZW(i * 3 + e,
           color.r + (1 - color.r) * white, color.g + (1 - color.g) * white, color.b + (1 - color.b) * white,
           side === 0 ? Math.sqrt(p.life) : 0);
@@ -77,42 +93,77 @@ function drawTrail(t) {
   }
 }
 
-let lastU = 0;
-const HOLD = 1.0; // 円の上で回転してから飛び立つまでの秒数
+function resetFlight() {
+  trails.forEach(tr => {
+    tr.points.length = 0;
+    tr.ribbons.forEach(r => { r.mesh.visible = false; });
+  });
+  clones.forEach(c => { c.visible = false; });
+}
+
+// 手裏剣を1個置いて、軌道の点を追加する
+function place(obj, trail, t, x, y, d, scale) {
+  obj.visible = scale > 0;
+  obj.position.set(x, y, -d);
+  obj.scale.setScalar(scale);
+  if (scale > 0) trail.points.push({ t, x, y, z: -d - 0.05, r: scale * 0.4 });
+}
 
 function fly(t) {
-  // 終了後は手裏剣を消し、残った軌道だけを薄れさせる
-  if (t >= ANIM_END) {
+  if (!clones.length) CLONES.forEach(() => { const c = flyer.clone(); scene.add(c); clones.push(c); });
+  const s = t - (APPEAR_AT - BGM_START); // 手裏剣が現れてからの秒数
+  const end = ANIM_END - (APPEAR_AT - BGM_START);
+
+  if (s < 0 || s >= end) {
+    // 出現前と退場後は手裏剣を隠し、残った軌道だけを薄れさせる
     flyer.visible = false;
-    while (trail.length && t - trail[0].t > TRAIL) trail.shift();
-    drawTrail(t);
+    clones.forEach(c => { c.visible = false; });
+    trails.forEach(tr => drawTrail(tr, t));
     return;
   }
-  const u = THREE.MathUtils.clamp((t - HOLD) / (ANIM_END - HOLD), 0, 1);
+
+  const move = Math.max(0, s - HOLD);
+  const u = THREE.MathUtils.clamp(move / (end - EXIT - HOLD), 0, 1);
+  const out = THREE.MathUtils.clamp((s - (end - EXIT)) / EXIT, 0, 1) ** 2; // 退場の進み具合
   const d = FAR * Math.pow(NEAR / FAR, u);
   const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const halfH = d * tanV, halfW = halfH * camera.aspect;
   const calm = 1 - THREE.MathUtils.smoothstep(u, 0.85, 1);
-  const leave = THREE.MathUtils.smoothstep(u, 0, 0.12); // 円から飛び立つ割合
-  const a = u * Math.PI * 3.2;
+  const leave = THREE.MathUtils.smoothstep(move, 0, 1.9); // 円から飛び立つ割合
+  const a = move * SPEED;
   const px = (Math.sin(a * 2.3) * 0.8 + Math.sin(a * 5) * 0.2) * SWING_X * calm;
   const py = (Math.sin(a * 1.6 + 1) * 0.75 + Math.sin(a * 4) * 0.25) * SWING_Y * calm;
-  flyer.position.set(
-    THREE.MathUtils.lerp(origin.x, px, leave) * halfW,
-    THREE.MathUtils.lerp(origin.y, py, leave) * halfH,
-    -d
-  );
-  // 飛び立つまでは傾きを抑えて、その場で回る
-  flyer.rotation.set(Math.sin(t * 2.3) * 0.9 * leave, Math.sin(t * 1.7) * 0.9 * leave, t * 9);
-  const size = BIG * 2 * NEAR * tanV * Math.min(camera.aspect, 1);
-  const appear = THREE.MathUtils.smoothstep(t, 0, 0.4);
-  const boost = THREE.MathUtils.lerp(1.8, 1, leave); // 出現中は見やすく大きめ
-  flyer.scale.setScalar(size * appear * boost);
+  const nx = THREE.MathUtils.lerp(origin.x, px, leave);
+  const ny = THREE.MathUtils.lerp(origin.y, py, leave);
 
-  const { x, y, z } = flyer.position;
-  trail.push({ t, x, y, z: z - 0.05, r: size * appear * boost * 0.4 });
-  while (trail.length > POINTS || t - trail[0].t > TRAIL) trail.shift();
-  drawTrail(t);
+  // 回転は飛び立つまで半分の速さ
+  const spin = s * 4.5 + move * 4.5;
+  flyer.rotation.set(Math.sin(t * 2.3) * 0.9 * leave, Math.sin(t * 1.7) * 0.9 * leave, spin);
+
+  const many = THREE.MathUtils.smoothstep(u, 0.4, 0.8); // 増えるほど全体を小さく
+  const size = BIG * 2 * NEAR * tanV * Math.min(camera.aspect, 1) * THREE.MathUtils.lerp(1, 0.45, many);
+  const appear = THREE.MathUtils.smoothstep(s, 0, APPEAR);
+  const boost = THREE.MathUtils.lerp(1.8, 1, leave);
+
+  // 本体は右上へ飛び去る
+  place(flyer, trails[0], t,
+    THREE.MathUtils.lerp(nx, 2.8, out) * halfW,
+    THREE.MathUtils.lerp(ny, 1.6, out) * halfH,
+    d, size * appear * boost);
+
+  // 分身は本体から分かれ、最後はそれぞれ外側へ飛び去る
+  CLONES.forEach((c, i) => {
+    const split = THREE.MathUtils.smoothstep(u, c.at, c.at + 0.08);
+    const cx = nx + c.x * split + Math.sin(a * 3 + i * 2) * 0.1 * split;
+    const cy = ny + c.y * split + Math.cos(a * 2.5 + i * 2) * 0.1 * split;
+    clones[i].rotation.set(flyer.rotation.x, -flyer.rotation.y, spin + i);
+    place(clones[i], trails[i + 1], t,
+      THREE.MathUtils.lerp(cx, Math.sign(c.x) * 2.8, out) * halfW,
+      THREE.MathUtils.lerp(cy, Math.sign(c.y) * 2.2, out) * halfH,
+      d + 0.02 * (i + 1), u >= c.at ? size * 0.75 : 0);
+  });
+
+  trails.forEach(tr => drawTrail(tr, t));
 }
 
 function resize() {
@@ -255,13 +306,12 @@ function play() {
   playing = true;
   paused = false;
   time = 0;
-  trail.length = 0;
-  lastU = 0;
+  resetFlight();
   flyer.visible = petals.visible = true;
   bgm.currentTime = BGM_START;
   playBgm();
   showTitle(0);
-  msg.textContent = 'ver.8';
+  msg.textContent = 'ver.9';
   $('skip').hidden = true;
   $('pause').hidden = $('replay').hidden = false;
   $('pause').textContent = '一時停止';
@@ -272,8 +322,7 @@ function finish() {
   playing = false;
   bgm.pause();
   flyer.visible = petals.visible = false;
-  ribbons.forEach(r => { r.mesh.visible = false; });
-  trail.length = 0;
+  resetFlight();
   fujiMat.opacity = petalMat.opacity = 0;
   showTitle(0);
   armed = false;
