@@ -212,6 +212,17 @@ new GLTFLoader().load('shuriken.glb', gltf => {
   ready = true;
 }, undefined, () => { msg.textContent = 'shuriken.glb を読み込めません'; });
 
+// BGM
+const bgm = new Audio('bgm.mp3');
+bgm.preload = 'auto';
+const BGM_START = 2.9; // 曲の冒頭の無音を飛ばす秒数
+let armed = true;      // 次の認識を受け付けるか
+let misses = 0;
+
+function playBgm() {
+  bgm.play().catch(() => {});
+}
+
 function play() {
   if (!ready) return;
   playing = true;
@@ -220,10 +231,28 @@ function play() {
   trail.length = 0;
   lastU = 0;
   flyer.visible = petals.visible = true;
-  msg.textContent = 'ver.6';
+  bgm.currentTime = BGM_START;
+  playBgm();
+  msg.textContent = 'ver.7';
   $('skip').hidden = true;
   $('pause').hidden = $('replay').hidden = false;
   $('pause').textContent = '一時停止';
+}
+
+// 1回分が終わったら最初の状態に戻す
+function finish() {
+  playing = false;
+  bgm.pause();
+  flyer.visible = petals.visible = false;
+  ribbons.forEach(r => { r.mesh.visible = false; });
+  trail.length = 0;
+  fujiMat.opacity = petalMat.opacity = 0;
+  armed = false;
+  misses = hits = 0;
+  $('pause').hidden = $('replay').hidden = true;
+  $('skip').hidden = false;
+  msg.textContent = '一度折り紙を円から外して、もう一度置いてください';
+  detect();
 }
 
 // 用紙のマーカーで円の位置を求め、円の中の赤い折り紙を判定する
@@ -308,13 +337,29 @@ function detect() {
     probe.height = Math.round(video.videoHeight * s);
     ctx.drawImage(video, 0, 0, probe.width, probe.height);
     const image = ctx.getImageData(0, 0, probe.width, probe.height);
-    hits = redInCircle(detector.detect(image), image) ? hits + 1 : 0;
-    if (hits >= 3) return play();
+    const found = redInCircle(detector.detect(image), image);
+    if (!armed) {
+      // 認識できない状態が続いたら(折り紙を外したら)受付を再開
+      misses = found ? 0 : misses + 1;
+      if (misses >= 5) {
+        armed = true;
+        msg.textContent = '赤い折り紙を円に置いて、用紙全体を映してください';
+      }
+    } else {
+      hits = found ? hits + 1 : 0;
+      if (hits >= 3) return play();
+    }
   }
   setTimeout(detect, 150);
 }
 
 $('start').onclick = async () => {
+  // スマホはボタン操作の中で一度再生しておかないと音が出ない
+  bgm.muted = true;
+  bgm.play().then(() => {
+    if (!playing) bgm.pause();
+    bgm.muted = false;
+  }).catch(() => { bgm.muted = false; });
   try {
     video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
     await video.play();
@@ -331,6 +376,8 @@ $('skip').onclick = play;
 $('replay').onclick = play;
 $('pause').onclick = () => {
   paused = !paused;
+  if (paused) bgm.pause();
+  else playBgm();
   $('pause').textContent = paused ? '再開' : '一時停止';
 };
 
@@ -340,6 +387,7 @@ renderer.setAnimationLoop(() => {
   if (playing && !paused) {
     updateEffects(Math.min(dt, 0.05));
     fly(time);
+        if (time >= LOOP) finish();
   }
   renderer.render(scene, camera);
 });
