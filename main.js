@@ -78,16 +78,23 @@ function drawTrail(t) {
 }
 
 let lastU = 0;
+const HOLD = 1.0; // 円の上で回転してから飛び立つまでの秒数
+
 function fly(t) {
-  const u = (t % LOOP) / LOOP;
-  if (u < lastU) trail.length = 0; // 繰り返しの先頭で軌道を消す
-  lastU = u;
+  // 終了後は手裏剣を消し、残った軌道だけを薄れさせる
+  if (t >= ANIM_END) {
+    flyer.visible = false;
+    while (trail.length && t - trail[0].t > TRAIL) trail.shift();
+    drawTrail(t);
+    return;
+  }
+  const u = THREE.MathUtils.clamp((t - HOLD) / (ANIM_END - HOLD), 0, 1);
   const d = FAR * Math.pow(NEAR / FAR, u);
   const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const halfH = d * tanV, halfW = halfH * camera.aspect;
-  const calm = 1 - THREE.MathUtils.smoothstep(u, 0.8, 1);
-  const leave = THREE.MathUtils.smoothstep(u, 0.03, 0.25); // 円から飛び立つ割合
-  const a = u * Math.PI * 2;
+  const calm = 1 - THREE.MathUtils.smoothstep(u, 0.85, 1);
+  const leave = THREE.MathUtils.smoothstep(u, 0, 0.12); // 円から飛び立つ割合
+  const a = u * Math.PI * 3.2;
   const px = (Math.sin(a * 2.3) * 0.8 + Math.sin(a * 5) * 0.2) * SWING_X * calm;
   const py = (Math.sin(a * 1.6 + 1) * 0.75 + Math.sin(a * 4) * 0.25) * SWING_Y * calm;
   flyer.position.set(
@@ -95,13 +102,15 @@ function fly(t) {
     THREE.MathUtils.lerp(origin.y, py, leave) * halfH,
     -d
   );
-  flyer.rotation.set(Math.sin(t * 2.3) * 0.9, Math.sin(t * 1.7) * 0.9, t * 9);
+  // 飛び立つまでは傾きを抑えて、その場で回る
+  flyer.rotation.set(Math.sin(t * 2.3) * 0.9 * leave, Math.sin(t * 1.7) * 0.9 * leave, t * 9);
   const size = BIG * 2 * NEAR * tanV * Math.min(camera.aspect, 1);
-  const appear = THREE.MathUtils.smoothstep(u, 0, 0.07); // 円の中で大きくなる
-  flyer.scale.setScalar(size * appear);
+  const appear = THREE.MathUtils.smoothstep(t, 0, 0.4);
+  const boost = THREE.MathUtils.lerp(1.8, 1, leave); // 出現中は見やすく大きめ
+  flyer.scale.setScalar(size * appear * boost);
 
   const { x, y, z } = flyer.position;
-  trail.push({ t, x, y, z: z - 0.05, r: size * appear * 0.4 });
+  trail.push({ t, x, y, z: z - 0.05, r: size * appear * boost * 0.4 });
   while (trail.length > POINTS || t - trail[0].t > TRAIL) trail.shift();
   drawTrail(t);
 }
@@ -215,7 +224,25 @@ new GLTFLoader().load('shuriken.glb', gltf => {
 // BGM
 const bgm = new Audio('bgm.mp3');
 bgm.preload = 'auto';
-const BGM_START = 2.9; // 曲の冒頭の無音を飛ばす秒数
+const BGM_START = 2.8; // 曲を始める位置(秒)
+const ANIM_END = 20 - BGM_START; // 手裏剣が終わる時刻(曲の20秒)
+const TEXT_END = 25 - BGM_START; // 文字が終わる時刻(曲の25秒)
+
+// 最後に出る文字
+const title = document.createElement('div');
+title.textContent = 'Your Japanese Scenery!';
+title.style.cssText = 'position:fixed;left:5%;right:5%;top:50%;text-align:center;pointer-events:none;opacity:0;' +
+  'font:italic bold min(12vw,64px)/1.25 Georgia,serif;color:#fff;' +
+  'text-shadow:0 0 6px #ff5fb0,0 0 16px #ff5fb0,0 0 30px #4fd2ff,0 2px 4px #0008';
+document.body.appendChild(title);
+
+function showTitle(t) {
+  const p = t - ANIM_END;
+  const inn = THREE.MathUtils.smoothstep(p, 0, 0.8);
+  const out = 1 - THREE.MathUtils.smoothstep(p, 4.3, 5);
+  title.style.opacity = inn * out;
+  title.style.transform = `translateY(${(1 - inn) * 30 - 50}%) scale(${0.7 + 0.3 * inn + 0.02 * Math.sin(p * 4)})`;
+}
 let armed = true;      // 次の認識を受け付けるか
 let misses = 0;
 
@@ -233,7 +260,8 @@ function play() {
   flyer.visible = petals.visible = true;
   bgm.currentTime = BGM_START;
   playBgm();
-  msg.textContent = 'ver.7';
+  showTitle(0);
+  msg.textContent = 'ver.8';
   $('skip').hidden = true;
   $('pause').hidden = $('replay').hidden = false;
   $('pause').textContent = '一時停止';
@@ -247,6 +275,7 @@ function finish() {
   ribbons.forEach(r => { r.mesh.visible = false; });
   trail.length = 0;
   fujiMat.opacity = petalMat.opacity = 0;
+  showTitle(0);
   armed = false;
   misses = hits = 0;
   $('pause').hidden = $('replay').hidden = true;
@@ -386,8 +415,11 @@ renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   if (playing && !paused) {
     updateEffects(Math.min(dt, 0.05));
+        // 曲の進みに合わせる
+    if (!bgm.paused) time = Math.max(time, bgm.currentTime - BGM_START);
     fly(time);
-        if (time >= LOOP) finish();
+    showTitle(time);
+    if (time >= TEXT_END) finish();
   }
   renderer.render(scene, camera);
 });
