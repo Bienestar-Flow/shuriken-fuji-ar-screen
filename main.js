@@ -11,32 +11,99 @@ const scene = new THREE.Scene();
 // GLBはBlenderの視点を原点にして書き出してあるので、カメラは原点のまま
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
 // 飛行の調整値
-const LOOP = 10;    // 1回の飛行の秒数
-const FAR = 9.5;    // 出発点の奥行き(富士山の板は10)
-const NEAR = 1.2;   // 最も手前の奥行き
-const SWING_X = 0.75; // 左右に飛び回る幅(画面の半分に対する割合)
+const LOOP = 10;      // 1回の飛行の秒数
+const FAR = 9.5;      // 出発点の奥行き(富士山の板は10)
+const NEAR = 1.2;     // 最も手前の奥行き
+const SWING_X = 0.75; // 左右に飛び回る幅
 const SWING_Y = 0.6;  // 上下に飛び回る幅
-const BIG = 1.3;    // 最も手前での大きさ(画面の横幅に対する割合)
+const BIG = 1.3;      // 最も手前での大きさ
+const TRAIL = 1.0;    // 軌道が残る秒数
+
+// 出現する位置(画面中央が0,0、端が±1)。認識時に円の位置へ更新する
+const origin = { x: 0.4, y: 0.4 };
 
 const flyer = new THREE.Group();
 flyer.visible = false;
 scene.add(flyer);
 
+// ピンクと水色の軌道(帯)
+const POINTS = 150;
+const trail = []; // { t, x, y, z, r }
+const ribbons = ['#ff5fb0', '#4fd2ff'].map((hex, k) => {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(POINTS * 9), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(POINTS * 12), 4));
+  const index = [];
+  for (let i = 0; i < POINTS - 1; i++)
+    for (let e = 0; e < 2; e++) {
+      const a = i * 3 + e, b = a + 3;
+      index.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  geo.setIndex(index);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide
+  }));
+  mesh.frustumCulled = false;
+  mesh.visible = false;
+  scene.add(mesh);
+  return { mesh, color: new THREE.Color(hex), phase: k * Math.PI };
+});
+
+function drawTrail(t) {
+  for (const { mesh, color, phase } of ribbons) {
+    const pos = mesh.geometry.attributes.position, col = mesh.geometry.attributes.color;
+    // 手裏剣の周りを回りながら尾を引く点
+    const pts = trail.map(p => ({
+      x: p.x + Math.cos(p.t * 7 + phase) * p.r,
+      y: p.y + Math.sin(p.t * 7 + phase) * p.r,
+      z: p.z, r: p.r, life: Math.max(0, 1 - (t - p.t) / TRAIL)
+    }));
+    pts.forEach((p, i) => {
+      const a = pts[Math.max(i - 1, 0)], b = pts[Math.min(i + 1, pts.length - 1)];
+      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const w = p.r * 0.65 * p.life; // 古いほど細く
+      const nx = -(b.y - a.y) / len * w, ny = (b.x - a.x) / len * w;
+      [-1, 0, 1].forEach((side, e) => {
+        pos.setXYZ(i * 3 + e, p.x + nx * side, p.y + ny * side, p.z);
+        const white = side === 0 ? 0.25 : 0; // 中心を明るく
+        col.setXYZW(i * 3 + e,
+          color.r + (1 - color.r) * white, color.g + (1 - color.g) * white, color.b + (1 - color.b) * white,
+          side === 0 ? Math.sqrt(p.life) : 0);
+      });
+    });
+    pos.needsUpdate = col.needsUpdate = true;
+    mesh.geometry.setDrawRange(0, Math.max(0, pts.length - 1) * 12);
+    mesh.visible = true;
+  }
+}
+
+let lastU = 0;
 function fly(t) {
   const u = (t % LOOP) / LOOP;
+  if (u < lastU) trail.length = 0; // 繰り返しの先頭で軌道を消す
+  lastU = u;
   const d = FAR * Math.pow(NEAR / FAR, u);
   const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const halfH = d * tanV, halfW = halfH * camera.aspect;
-  const calm = 1 - THREE.MathUtils.smoothstep(u, 0.8, 1); // 最後は正面から迫る
+  const calm = 1 - THREE.MathUtils.smoothstep(u, 0.8, 1);
+  const leave = THREE.MathUtils.smoothstep(u, 0.03, 0.25); // 円から飛び立つ割合
   const a = u * Math.PI * 2;
+  const px = (Math.sin(a * 2.3) * 0.8 + Math.sin(a * 5) * 0.2) * SWING_X * calm;
+  const py = (Math.sin(a * 1.6 + 1) * 0.75 + Math.sin(a * 4) * 0.25) * SWING_Y * calm;
   flyer.position.set(
-    (Math.sin(a * 2.3) * 0.8 + Math.sin(a * 5) * 0.2) * SWING_X * halfW * calm,
-    (Math.sin(a * 1.6 + 1) * 0.75 + Math.sin(a * 4) * 0.25) * SWING_Y * halfH * calm,
+    THREE.MathUtils.lerp(origin.x, px, leave) * halfW,
+    THREE.MathUtils.lerp(origin.y, py, leave) * halfH,
     -d
   );
   flyer.rotation.set(Math.sin(t * 2.3) * 0.9, Math.sin(t * 1.7) * 0.9, t * 9);
-  // 画面の短い辺を基準にした実寸(遠近で自然に大きくなる)
-  flyer.scale.setScalar(BIG * 2 * NEAR * tanV * Math.min(camera.aspect, 1));
+  const size = BIG * 2 * NEAR * tanV * Math.min(camera.aspect, 1);
+  const appear = THREE.MathUtils.smoothstep(u, 0, 0.07); // 円の中で大きくなる
+  flyer.scale.setScalar(size * appear);
+
+  const { x, y, z } = flyer.position;
+  trail.push({ t, x, y, z: z - 0.05, r: size * appear * 0.4 });
+  while (trail.length > POINTS || t - trail[0].t > TRAIL) trail.shift();
+  drawTrail(t);
 }
 
 function resize() {
@@ -70,7 +137,7 @@ function placeFuji() {
   const h = 2 * d * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const w = Math.min(h * camera.aspect * 1.05, h * 1.3);
   fuji.scale.setScalar(w / 1.5);
-  fuji.position.set(0, -0.12 * h, -d);
+  fuji.position.set(0, 0.16 * h, -d);
 }
 
 // 桜の花びら
@@ -150,8 +217,10 @@ function play() {
   playing = true;
   paused = false;
   time = 0;
+  trail.length = 0;
+  lastU = 0;
   flyer.visible = petals.visible = true;
-  msg.textContent = 'ver.4';
+  msg.textContent = 'ver.6';
   $('skip').hidden = true;
   $('pause').hidden = $('replay').hidden = false;
   $('pause').textContent = '一時停止';
@@ -189,6 +258,17 @@ function solveHomography(pairs) {
   return A.map((row, i) => row[8] / row[i]);
 }
 
+// 円の中心が画面のどこに映っているかを記録する
+function setOrigin(h, s) {
+  const x = CIRCLE.x / 100, y = CIRCLE.y / 100;
+  const w = h[6] * x + h[7] * y + 1;
+  const vx = (h[0] * x + h[1] * y + h[2]) / w / s;
+  const vy = (h[3] * x + h[4] * y + h[5]) / w / s;
+  // 映像は画面いっぱいに切り抜いて表示している(object-fit: cover)
+  const zoom = Math.max(innerWidth / video.videoWidth, innerHeight / video.videoHeight);
+  origin.x = (vx - video.videoWidth / 2) * zoom / (innerWidth / 2);
+  origin.y = -(vy - video.videoHeight / 2) * zoom / (innerHeight / 2);
+}
 function redInCircle(markers, image) {
   const pairs = [], found = new Set();
   for (const m of markers) {
@@ -214,7 +294,9 @@ function redInCircle(markers, image) {
       total++;
       if (data[i] > 90 && data[i] > data[i + 1] * 1.8 && data[i] > data[i + 2] * 1.6) red++;
     }
-  return total > 500 && red / total > RED_RATIO;
+    const ok = total > 500 && red / total > RED_RATIO;
+  if (ok) setOrigin(h, width / video.videoWidth);
+  return ok;
 }
 
 let hits = 0;
